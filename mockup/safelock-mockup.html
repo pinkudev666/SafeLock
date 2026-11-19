@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>SafeLock — Mockup Funcional IoT</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root, html, body {
+      color-scheme: light;
+    }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    input {
+      background-color: #ffffff;
+      color: #0f172a;
+    }
+    .phone-frame {
+      box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25), 0 0 0 10px #1e293b;
+    }
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-toast {
+      animation: fadeSlide 0.2s ease-out;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 min-h-screen flex flex-col items-center justify-center p-4 gap-4">
+
+  <!-- Barra superior de simulación para demostración -->
+  <div class="w-full max-w-md bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div class="flex items-center gap-2">
+      <span class="font-semibold text-slate-700">Simulador:</span>
+      <button id="simBtToggle" type="button" class="px-2.5 py-1 rounded-full font-medium transition-colors bg-rose-100 text-rose-700 hover:bg-rose-200">
+        BT Teléfono: Apagado
+      </button>
+    </div>
+    <div class="text-slate-500">
+      Demo: <span class="font-mono font-semibold text-slate-700">paula</span> / <span class="font-mono font-semibold text-slate-700">Caja123!</span>
+    </div>
+  </div>
+
+  <!-- Marco de teléfono Android -->
+  <div class="phone-frame w-full max-w-[380px] h-[740px] bg-white rounded-[36px] overflow-hidden flex flex-col relative">
+    <!-- Barra de estado del teléfono -->
+    <div class="bg-slate-50 border-b border-slate-100 px-6 py-2.5 flex items-center justify-between text-[11px] font-medium text-slate-600 shrink-0">
+      <span id="statusClock">16:00</span>
+      <div class="w-16 h-3.5 bg-slate-900 rounded-full"></div>
+      <div class="flex items-center gap-2">
+        <span id="statusBtIcon" class="text-slate-400">BT Off</span>
+        <span>84%</span>
+      </div>
+    </div>
+
+    <!-- Contenedor dinámico de pantallas -->
+    <main id="screenContainer" class="flex-1 overflow-y-auto flex flex-col relative bg-white text-slate-900"></main>
+
+    <!-- Barra de navegación Android -->
+    <div class="bg-slate-50 border-t border-slate-100 px-10 py-2.5 flex items-center justify-between text-slate-400 shrink-0">
+      <button id="navBackBtn" type="button" aria-label="Atrás" class="p-1 hover:text-slate-700 transition-colors">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+      </button>
+      <div class="w-3.5 h-3.5 rounded-full border-2 border-slate-400"></div>
+      <div class="w-3.5 h-3.5 rounded-sm border-2 border-slate-400"></div>
+    </div>
+
+    <!-- Toast in-page -->
+    <div id="toastBox" class="hidden absolute bottom-14 left-4 right-4 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg text-center z-40 animate-toast"></div>
+
+    <!-- Modal genérico in-page -->
+    <div id="modalOverlay" class="hidden absolute inset-0 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-5 z-50">
+      <div id="modalCard" class="bg-white rounded-2xl w-full max-w-[320px] p-5 shadow-xl"></div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'safelock_mockup_v1';
+
+    const defaultData = {
+      users: [
+        { nickname: 'paula', email: 'paula@safelock.cl', password: 'Caja123!' }
+      ],
+      history: []
+    };
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed.users) && Array.isArray(parsed.history)) {
+            return parsed;
+          }
+        }
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(defaultData));
+    }
+
+    function saveData() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          users: state.users,
+          history: state.history
+        }));
+      } catch (e) {}
+    }
+
+    const stored = loadData();
+    const state = {
+      screen: 'login',
+      users: stored.users,
+      history: stored.history,
+      currentUser: null,
+      phoneBtOn: false,
+      boxConnected: false,
+      connectionText: 'Caja desconectada',
+      boxOpen: false,
+      failedAttempts: 0,
+      lockSeconds: 0,
+      lockTimer: null,
+      loginInput: '',
+      loginPass: '',
+      loginError: '',
+      showLoginPass: false,
+      regNick: '',
+      regEmail: '',
+      regPass: '',
+      regConfirm: '',
+      regError: '',
+      showRegPass: false,
+      showRegConfirm: false,
+      chgActual: '',
+      chgNueva: '',
+      chgConfirm: '',
+      chgError: '',
+      chgSuccess: '',
+      showChgActual: false,
+      showChgNueva: false,
+      showChgConfirm: false
+    };
+
+    const screenContainer = document.getElementById('screenContainer');
+    const simBtToggle = document.getElementById('simBtToggle');
+    const statusBtIcon = document.getElementById('statusBtIcon');
+    const toastBox = document.getElementById('toastBox');
+    const modalOverlay = document.getElementById('modalOverlay');
+    const modalCard = document.getElementById('modalCard');
+    const navBackBtn = document.getElementById('navBackBtn');
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastBox.textContent = msg;
+      toastBox.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastBox.classList.add('hidden');
+      }, 2600);
+    }
+
+    function closeModal() {
+      modalOverlay.classList.add('hidden');
+      modalCard.innerHTML = '';
+    }
+
+    function isPasswordSecure(pw) {
+      if (pw.length < 8) return false;
+      const hasUpper = /[A-ZÁÉÍÓÚÑ]/.test(pw);
+      const hasNumber = /[0-9]/.test(pw);
+      const hasSpecial = /[^A-Za-z0-9\s]/.test(pw);
+      return hasUpper && hasNumber && hasSpecial;
+    }
+
+    function formatNow() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function updateClock() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      document.getElementById('statusClock').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    updateClock();
+    setInterval(updateClock, 30000);
+
+    function syncBtBar() {
+      if (state.phoneBtOn) {
+        simBtToggle.textContent = 'BT Teléfono: Encendido';
+        simBtToggle.className = 'px-2.5 py-1 rounded-full font-medium transition-colors bg-emerald-100 text-emerald-800 hover:bg-emerald-200';
+        statusBtIcon.textContent = 'BT On';
+        statusBtIcon.className = 'text-emerald-600 font-semibold';
+      } else {
+        simBtToggle.textContent = 'BT Teléfono: Apagado';
+        simBtToggle.className = 'px-2.5 py-1 rounded-full font-medium transition-colors bg-rose-100 text-rose-700 hover:bg-rose-200';
+        statusBtIcon.textContent = 'BT Off';
+        statusBtIcon.className = 'text-slate-400';
+      }
+    }
+
+    simBtToggle.addEventListener('click', () => {
+      state.phoneBtOn = !state.phoneBtOn;
+      if (!state.phoneBtOn) {
+        state.boxConnected = false;
+        state.connectionText = 'Caja desconectada';
+      }
+      syncBtBar();
+      if (state.screen === 'dashboard') render();
+    });
+
+    navBackBtn.addEventListener('click', () => {
+      if (state.screen === 'historial' || state.screen === 'cambiar') {
+        state.screen = 'dashboard';
+        render();
+      } else if (state.screen === 'registro') {
+        state.screen = 'login';
+        render();
+      }
+    });
+
+    function startLockCountdown() {
+      if (state.lockTimer) clearInterval(state.lockTimer);
+      state.lockTimer = setInterval(() => {
+        state.lockSeconds -= 1;
+        if (state.lockSeconds <= 0) {
+          clearInterval(state.lockTimer);
+          state.lockTimer = null;
+          state.lockSeconds = 0;
+          state.failedAttempts = 0;
+          state.loginError = '';
+        }
+        if (state.screen === 'login') render();
+      }, 1000);
+    }
+
+    function openRecoveryModal(prefill) {
+      modalCard.innerHTML = `
+        <h3 class="text-lg font-bold text-slate-900">Recuperar contraseña</h3>
+        <p class="text-xs text-slate-600 mt-1.5">Ingresa tu usuario o correo y te enviaremos un enlace para crear una clave nueva:</p>
+        <input id="recInput" type="text" placeholder="Usuario o correo" class="mt-3 w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <p id="recMsg" class="hidden mt-2 text-xs font-medium text-indigo-700"></p>
+        <div class="mt-4 flex justify-end gap-2">
+          <button id="recCloseBtn" type="button" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cerrar</button>
+          <button id="recSendBtn" type="button" class="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">Enviar correo</button>
+        </div>
+      `;
+      const recInput = document.getElementById('recInput');
+      const recMsg = document.getElementById('recMsg');
+      recInput.value = prefill || '';
+      modalOverlay.classList.remove('hidden');
+
+      document.getElementById('recCloseBtn').addEventListener('click', closeModal);
+      document.getElementById('recSendBtn').addEventListener('click', () => {
+        const val = recInput.value.trim().toLowerCase();
+        if (!val) {
+          recMsg.textContent = 'Ingresa tu correo o usuario primero';
+          recMsg.className = 'mt-2 text-xs font-medium text-rose-600';
+          return;
+        }
+        const found = state.users.find(u => u.email.toLowerCase() === val || u.nickname.toLowerCase() === val);
+        if (found) {
+          recMsg.textContent = `Te enviamos un correo a ${found.email} para restablecer tu clave`;
+          recMsg.className = 'mt-2 text-xs font-medium text-indigo-700';
+        } else {
+          recMsg.textContent = 'No encontramos ese usuario o correo';
+          recMsg.className = 'mt-2 text-xs font-medium text-rose-600';
+        }
+      });
+    }
+
+    function openBtOffModal() {
+      modalCard.innerHTML = `
+        <h3 class="text-lg font-bold text-slate-900">Bluetooth desactivado</h3>
+        <p class="text-sm text-slate-600 mt-2">Debes activar el Bluetooth de tu teléfono para conectarte a la caja fuerte.</p>
+        <div class="mt-5 flex justify-end gap-2">
+          <button id="btCancelBtn" type="button" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancelar</button>
+          <button id="btSettingsBtn" type="button" class="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg">Activar Bluetooth</button>
+        </div>
+      `;
+      modalOverlay.classList.remove('hidden');
+      document.getElementById('btCancelBtn').addEventListener('click', closeModal);
+      document.getElementById('btSettingsBtn').addEventListener('click', () => {
+        state.phoneBtOn = true;
+        syncBtBar();
+        closeModal();
+        showToast('Bluetooth encendido');
+        render();
+      });
+    }
+
+    function openDevicePickerModal() {
+      modalCard.innerHTML = `
+        <h3 class="text-lg font-bold text-slate-900">Selecciona tu caja fuerte</h3>
+        <p class="text-xs text-slate-500 mt-1">Dispositivos Bluetooth vinculados:</p>
+        <div class="mt-3 space-y-2">
+          <button id="pickHc05Btn" type="button" class="w-full text-left px-3.5 py-2.5 rounded-xl border border-slate-200 hover:bg-indigo-50 hover:border-indigo-300 transition-colors">
+            <div class="text-sm font-semibold text-slate-800">HC-05 (Caja Fuerte)</div>
+            <div class="text-[11px] text-slate-500 font-mono">00:21:13:01:A4:B2</div>
+          </button>
+        </div>
+        <div class="mt-4 flex justify-end">
+          <button id="pickCancelBtn" type="button" class="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg">Cancelar</button>
+        </div>
+      `;
+      modalOverlay.classList.remove('hidden');
+      document.getElementById('pickCancelBtn').addEventListener('click', closeModal);
+      document.getElementById('pickHc05Btn').addEventListener('click', () => {
+        closeModal();
+        state.connectionText = 'Conectando a la caja fuerte...';
+        render();
+        setTimeout(() => {
+          state.boxConnected = true;
+          state.connectionText = 'Caja fuerte conectada';
+          showToast('Caja fuerte conectada');
+          if (state.screen === 'dashboard') render();
+        }, 450);
+      });
+    }
+
+    function renderLogin() {
+      const locked = state.lockSeconds > 0;
+      screenContainer.innerHTML = `
+        <div class="flex-1 flex flex-col justify-center px-6 py-6">
+          <div class="text-center mb-7">
+            <h1 class="text-3xl font-bold text-slate-900 tracking-tight">SafeLock</h1>
+            <p class="text-xs text-slate-500 mt-1">Control de acceso IoT</p>
+          </div>
+
+          <div class="space-y-3">
+            <input id="loginUserInput" type="text" placeholder="Usuario o correo" class="w-full px-3.5 py-3 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+
+            <div class="relative">
+              <input id="loginPassInput" type="${state.showLoginPass ? 'text' : 'password'}" placeholder="Contraseña" class="w-full px-3.5 py-3 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleLoginPass" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showLoginPass ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+          </div>
+
+          <button id="loginSubmitBtn" type="button" ${locked ? 'disabled' : ''} class="mt-5 w-full py-3 rounded-xl text-sm font-semibold text-white transition-colors ${locked ? 'bg-slate-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'}">
+            ${locked ? `Bloqueado (${state.lockSeconds}s)` : 'Ingresar'}
+          </button>
+
+          ${state.loginError ? `<p class="mt-3 text-xs text-center font-medium text-rose-600">${state.loginError}</p>` : ''}
+
+          <div class="mt-4 flex flex-col items-center gap-1">
+            <button id="forgotPassBtn" type="button" class="text-xs font-medium text-indigo-600 hover:underline py-1">¿Olvidaste tu contraseña?</button>
+            <button id="goRegisterBtn" type="button" class="text-xs font-medium text-indigo-600 hover:underline py-1">¿No tienes cuenta? Regístrate</button>
+          </div>
+        </div>
+      `;
+
+      const userEl = document.getElementById('loginUserInput');
+      const passEl = document.getElementById('loginPassInput');
+      userEl.value = state.loginInput;
+      passEl.value = state.loginPass;
+
+      userEl.addEventListener('input', (e) => {
+        state.loginInput = e.target.value;
+        if (!locked) state.loginError = '';
+      });
+      passEl.addEventListener('input', (e) => {
+        state.loginPass = e.target.value;
+        if (!locked) state.loginError = '';
+      });
+      document.getElementById('toggleLoginPass').addEventListener('click', () => {
+        state.showLoginPass = !state.showLoginPass;
+        render();
+      });
+      document.getElementById('forgotPassBtn').addEventListener('click', () => {
+        openRecoveryModal(state.loginInput.trim());
+      });
+      document.getElementById('goRegisterBtn').addEventListener('click', () => {
+        state.loginError = '';
+        state.screen = 'registro';
+        render();
+      });
+      document.getElementById('loginSubmitBtn').addEventListener('click', () => {
+        const entry = state.loginInput.trim();
+        const pw = state.loginPass.trim();
+        if (!entry || !pw) {
+          state.loginError = 'Completa usuario/correo y contraseña';
+          render();
+          return;
+        }
+        const user = state.users.find(
+          u => (u.email.toLowerCase() === entry.toLowerCase() || u.nickname.toLowerCase() === entry.toLowerCase()) && u.password === pw
+        );
+        if (user) {
+          state.currentUser = user;
+          state.failedAttempts = 0;
+          state.loginError = '';
+          state.loginPass = '';
+          state.screen = 'dashboard';
+          render();
+        } else {
+          state.failedAttempts += 1;
+          if (state.failedAttempts >= 3) {
+            state.lockSeconds = 30;
+            const targetUser = state.users.find(
+              u => u.email.toLowerCase() === entry.toLowerCase() || u.nickname.toLowerCase() === entry.toLowerCase()
+            );
+            state.loginError = targetUser
+              ? `Demasiados intentos. Bloqueado 30s y enviamos un enlace de recuperación a ${targetUser.email}`
+              : 'Demasiados intentos. Espera 30 segundos para volver a intentar';
+            startLockCountdown();
+          } else {
+            const left = 3 - state.failedAttempts;
+            state.loginError = `Usuario o contraseña incorrectos (${left} intentos restantes)`;
+          }
+          render();
+        }
+      });
+    }
+
+    function renderRegistro() {
+      screenContainer.innerHTML = `
+        <div class="flex-1 flex flex-col justify-center px-6 py-5">
+          <div class="text-center mb-5">
+            <h1 class="text-2xl font-bold text-slate-900">SafeLock</h1>
+            <p class="text-xs text-slate-500 mt-1">Crear cuenta nueva</p>
+          </div>
+
+          <div class="space-y-2.5">
+            <input id="regNickInput" type="text" placeholder="Nombre de usuario" class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <input id="regEmailInput" type="email" placeholder="Correo electrónico" class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+
+            <div class="relative">
+              <input id="regPassInput" type="${state.showRegPass ? 'text' : 'password'}" placeholder="Contraseña" class="w-full px-3.5 py-2.5 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleRegPass" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showRegPass ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+
+            <div class="relative">
+              <input id="regConfirmInput" type="${state.showRegConfirm ? 'text' : 'password'}" placeholder="Confirmar contraseña" class="w-full px-3.5 py-2.5 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleRegConfirm" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showRegConfirm ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+          </div>
+
+          <p class="mt-2 text-[11px] text-slate-500 text-center">Debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial</p>
+
+          <button id="regSubmitBtn" type="button" class="mt-4 w-full py-3 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors">
+            Registrarse
+          </button>
+
+          ${state.regError ? `<p class="mt-3 text-xs text-center font-medium text-rose-600">${state.regError}</p>` : ''}
+
+          <button id="goLoginBtn" type="button" class="mt-3 text-xs font-medium text-indigo-600 hover:underline py-1">
+            ¿Ya tienes cuenta? Inicia sesión
+          </button>
+        </div>
+      `;
+
+      const nickEl = document.getElementById('regNickInput');
+      const emailEl = document.getElementById('regEmailInput');
+      const passEl = document.getElementById('regPassInput');
+      const confEl = document.getElementById('regConfirmInput');
+
+      nickEl.value = state.regNick;
+      emailEl.value = state.regEmail;
+      passEl.value = state.regPass;
+      confEl.value = state.regConfirm;
+
+      nickEl.addEventListener('input', e => { state.regNick = e.target.value; state.regError = ''; });
+      emailEl.addEventListener('input', e => { state.regEmail = e.target.value; state.regError = ''; });
+      passEl.addEventListener('input', e => { state.regPass = e.target.value; state.regError = ''; });
+      confEl.addEventListener('input', e => { state.regConfirm = e.target.value; state.regError = ''; });
+
+      document.getElementById('toggleRegPass').addEventListener('click', () => {
+        state.showRegPass = !state.showRegPass;
+        render();
+      });
+      document.getElementById('toggleRegConfirm').addEventListener('click', () => {
+        state.showRegConfirm = !state.showRegConfirm;
+        render();
+      });
+      document.getElementById('goLoginBtn').addEventListener('click', () => {
+        state.regError = '';
+        state.screen = 'login';
+        render();
+      });
+      document.getElementById('regSubmitBtn').addEventListener('click', () => {
+        const nick = state.regNick.trim();
+        const email = state.regEmail.trim();
+        const pw = state.regPass.trim();
+        const conf = state.regConfirm.trim();
+
+        if (!nick || !email || !pw || !conf) {
+          state.regError = 'Completa todos los campos';
+          render();
+          return;
+        }
+        if (nick.includes('@') || nick.includes(' ')) {
+          state.regError = 'El nombre de usuario no debe tener espacios ni @';
+          render();
+          return;
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          state.regError = 'Ingresa un correo electrónico válido';
+          render();
+          return;
+        }
+        if (state.users.some(u => u.nickname.toLowerCase() === nick.toLowerCase())) {
+          state.regError = 'Ese nombre de usuario ya está en uso';
+          render();
+          return;
+        }
+        if (state.users.some(u => u.email.toLowerCase() === email.toLowerCase())) {
+          state.regError = 'Este correo ya está registrado';
+          render();
+          return;
+        }
+        if (!isPasswordSecure(pw)) {
+          state.regError = 'Debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial';
+          render();
+          return;
+        }
+        if (pw !== conf) {
+          state.regError = 'Las contraseñas no coinciden';
+          render();
+          return;
+        }
+
+        const newUser = { nickname: nick, email, password: pw };
+        state.users.push(newUser);
+        saveData();
+        state.currentUser = newUser;
+        state.regNick = '';
+        state.regEmail = '';
+        state.regPass = '';
+        state.regConfirm = '';
+        state.regError = '';
+        showToast('Cuenta creada correctamente');
+        state.screen = 'dashboard';
+        render();
+      });
+    }
+
+    function renderDashboard() {
+      screenContainer.innerHTML = `
+        <div class="flex-1 flex flex-col px-6 py-5">
+          <div class="text-center mt-1">
+            <h1 class="text-xl font-bold text-slate-900">Panel de Control SafeLock</h1>
+            <p class="mt-2 text-xs font-semibold ${state.phoneBtOn ? 'text-emerald-700' : 'text-rose-700'}">
+              ${state.phoneBtOn ? 'Bluetooth del teléfono: Encendido' : 'Bluetooth del teléfono: Apagado'}
+            </p>
+            <p class="mt-0.5 text-xs text-slate-500">${state.connectionText}</p>
+          </div>
+
+          <button id="connectBoxBtn" type="button" ${state.boxConnected ? 'disabled' : ''} class="mt-3 w-full py-2.5 rounded-xl text-sm font-semibold text-white transition-colors ${state.boxConnected ? 'bg-slate-300 text-slate-500 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'}">
+            ${state.boxConnected ? 'Caja conectada' : 'Conectar caja fuerte'}
+          </button>
+
+          <div class="mt-6 text-center">
+            <p class="text-sm text-slate-700 mb-2">Estado actual de la caja:</p>
+            <div class="w-full py-5 rounded-2xl text-white text-2xl font-bold tracking-wide shadow-sm transition-colors ${state.boxOpen ? 'bg-emerald-700' : 'bg-rose-700'}">
+              ${state.boxOpen ? 'ABIERTA' : 'CERRADA'}
+            </div>
+          </div>
+
+          <div class="mt-6 space-y-2.5">
+            <button id="unlockBtn" type="button" ${!state.boxConnected ? 'disabled' : ''} class="w-full py-3 rounded-xl text-sm font-semibold transition-colors ${state.boxConnected ? 'bg-indigo-600 hover:bg-indigo-700 text-white' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}">
+              Desbloquear
+            </button>
+            <button id="lockBtn" type="button" ${!state.boxConnected ? 'disabled' : ''} class="w-full py-3 rounded-xl text-sm font-semibold transition-colors ${state.boxConnected ? 'bg-slate-600 hover:bg-slate-700 text-white' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}">
+              Bloquear
+            </button>
+          </div>
+
+          <div class="mt-5 space-y-2">
+            <button id="historyBtn" type="button" class="w-full py-2.5 rounded-xl text-xs font-semibold text-indigo-700 border border-slate-300 hover:bg-slate-50 transition-colors">
+              Ver historial de accesos
+            </button>
+            <button id="changePassBtn" type="button" class="w-full py-2.5 rounded-xl text-xs font-semibold text-indigo-700 border border-slate-300 hover:bg-slate-50 transition-colors">
+              Cambiar contraseña
+            </button>
+          </div>
+
+          <div class="mt-auto pt-4">
+            <button id="logoutBtn" type="button" class="w-full py-2.5 rounded-xl text-xs font-semibold text-rose-700 border border-rose-300 hover:bg-rose-50 transition-colors">
+              Cerrar sesión
+            </button>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('connectBoxBtn').addEventListener('click', () => {
+        if (!state.phoneBtOn) {
+          openBtOffModal();
+        } else {
+          openDevicePickerModal();
+        }
+      });
+
+      document.getElementById('unlockBtn').addEventListener('click', () => {
+        if (!state.boxConnected) return;
+        state.boxOpen = true;
+        state.history.unshift({
+          user: state.currentUser ? state.currentUser.email : 'paula@safelock.cl',
+          estado: 'ABIERTA',
+          fechaHora: formatNow()
+        });
+        saveData();
+        showToast('Comando OPEN enviado al HC-05');
+        render();
+      });
+
+      document.getElementById('lockBtn').addEventListener('click', () => {
+        if (!state.boxConnected) return;
+        state.boxOpen = false;
+        state.history.unshift({
+          user: state.currentUser ? state.currentUser.email : 'paula@safelock.cl',
+          estado: 'CERRADA',
+          fechaHora: formatNow()
+        });
+        saveData();
+        showToast('Comando CLOSE enviado al HC-05');
+        render();
+      });
+
+      document.getElementById('historyBtn').addEventListener('click', () => {
+        state.screen = 'historial';
+        render();
+      });
+
+      document.getElementById('changePassBtn').addEventListener('click', () => {
+        state.chgActual = '';
+        state.chgNueva = '';
+        state.chgConfirm = '';
+        state.chgError = '';
+        state.chgSuccess = '';
+        state.screen = 'cambiar';
+        render();
+      });
+
+      document.getElementById('logoutBtn').addEventListener('click', () => {
+        state.boxConnected = false;
+        state.connectionText = 'Caja desconectada';
+        state.currentUser = null;
+        state.screen = 'login';
+        showToast('Sesión cerrada');
+        render();
+      });
+    }
+
+    function renderHistorial() {
+      const userEmail = state.currentUser ? state.currentUser.email : '';
+      const userRows = state.history.filter(h => !h.user || h.user === userEmail);
+
+      screenContainer.innerHTML = `
+        <div class="flex-1 flex flex-col px-6 py-5 h-full">
+          <h1 class="text-xl font-bold text-slate-900 text-center mt-1 mb-4">Historial de Accesos</h1>
+
+          ${userRows.length === 0 ? `
+            <div class="flex-1 flex items-center justify-center text-sm text-slate-400 text-center">
+              Aún no hay movimientos registrados.
+            </div>
+          ` : `
+            <div class="flex-1 border border-slate-300 rounded-xl overflow-hidden flex flex-col">
+              <div class="grid grid-cols-5 bg-slate-100 border-b border-slate-300 px-3 py-2.5 text-xs font-bold text-slate-700">
+                <div class="col-span-2">Estado</div>
+                <div class="col-span-3">Fecha y hora</div>
+              </div>
+              <div class="flex-1 overflow-y-auto divide-y divide-slate-200">
+                ${userRows.map(row => `
+                  <div class="grid grid-cols-5 px-3 py-2.5 text-xs items-center">
+                    <div class="col-span-2 font-semibold ${row.estado === 'ABIERTA' ? 'text-emerald-700' : 'text-rose-700'}">${row.estado}</div>
+                    <div class="col-span-3 text-slate-600">${row.fechaHora}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `}
+
+          <button id="backFromHistoryBtn" type="button" class="mt-4 w-full py-3 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors">
+            Volver al panel
+          </button>
+        </div>
+      `;
+
+      document.getElementById('backFromHistoryBtn').addEventListener('click', () => {
+        state.screen = 'dashboard';
+        render();
+      });
+    }
+
+    function renderCambiarPassword() {
+      screenContainer.innerHTML = `
+        <div class="flex-1 flex flex-col px-6 py-5">
+          <div class="text-center mt-2 mb-5">
+            <h1 class="text-xl font-bold text-slate-900">Cambiar Contraseña</h1>
+            <p class="text-[11px] text-slate-500 mt-1">Debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial</p>
+          </div>
+
+          <div class="space-y-3">
+            <div class="relative">
+              <input id="chgActualInput" type="${state.showChgActual ? 'text' : 'password'}" placeholder="Contraseña actual" class="w-full px-3.5 py-2.5 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleChgActual" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showChgActual ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+
+            <div class="relative">
+              <input id="chgNuevaInput" type="${state.showChgNueva ? 'text' : 'password'}" placeholder="Nueva contraseña" class="w-full px-3.5 py-2.5 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleChgNueva" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showChgNueva ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+
+            <div class="relative">
+              <input id="chgConfirmInput" type="${state.showChgConfirm ? 'text' : 'password'}" placeholder="Confirmar nueva contraseña" class="w-full px-3.5 py-2.5 pr-16 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <button id="toggleChgConfirm" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                ${state.showChgConfirm ? 'Ocultar' : 'Ver'}
+              </button>
+            </div>
+          </div>
+
+          <button id="chgSaveBtn" type="button" class="mt-5 w-full py-3 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors">
+            Guardar nueva contraseña
+          </button>
+
+          ${state.chgError ? `<p class="mt-3 text-xs text-center font-medium text-rose-600">${state.chgError}</p>` : ''}
+          ${state.chgSuccess ? `<p class="mt-3 text-xs text-center font-medium text-emerald-700">${state.chgSuccess}</p>` : ''}
+
+          <div class="mt-auto pt-4">
+            <button id="backFromChgBtn" type="button" class="w-full py-2.5 rounded-xl text-xs font-semibold text-indigo-700 border border-slate-300 hover:bg-slate-50 transition-colors">
+              Volver al panel
+            </button>
+          </div>
+        </div>
+      `;
+
+      const actEl = document.getElementById('chgActualInput');
+      const nueEl = document.getElementById('chgNuevaInput');
+      const conEl = document.getElementById('chgConfirmInput');
+
+      actEl.value = state.chgActual;
+      nueEl.value = state.chgNueva;
+      conEl.value = state.chgConfirm;
+
+      actEl.addEventListener('input', e => { state.chgActual = e.target.value; state.chgError = ''; state.chgSuccess = ''; });
+      nueEl.addEventListener('input', e => { state.chgNueva = e.target.value; state.chgError = ''; state.chgSuccess = ''; });
+      conEl.addEventListener('input', e => { state.chgConfirm = e.target.value; state.chgError = ''; state.chgSuccess = ''; });
+
+      document.getElementById('toggleChgActual').addEventListener('click', () => { state.showChgActual = !state.showChgActual; render(); });
+      document.getElementById('toggleChgNueva').addEventListener('click', () => { state.showChgNueva = !state.showChgNueva; render(); });
+      document.getElementById('toggleChgConfirm').addEventListener('click', () => { state.showChgConfirm = !state.showChgConfirm; render(); });
+
+      document.getElementById('backFromChgBtn').addEventListener('click', () => {
+        state.screen = 'dashboard';
+        render();
+      });
+
+      document.getElementById('chgSaveBtn').addEventListener('click', () => {
+        const act = state.chgActual.trim();
+        const nue = state.chgNueva.trim();
+        const con = state.chgConfirm.trim();
+
+        if (!act || !nue || !con) {
+          state.chgError = 'Completa todos los campos';
+          render();
+          return;
+        }
+        if (!state.currentUser || state.currentUser.password !== act) {
+          state.chgError = 'La contraseña actual es incorrecta';
+          render();
+          return;
+        }
+        if (!isPasswordSecure(nue)) {
+          state.chgError = 'Debe tener al menos 8 caracteres, una mayúscula, un número y un carácter especial';
+          render();
+          return;
+        }
+        if (nue !== con) {
+          state.chgError = 'Las contraseñas nuevas no coinciden';
+          render();
+          return;
+        }
+
+        state.currentUser.password = nue;
+        saveData();
+        state.chgActual = '';
+        state.chgNueva = '';
+        state.chgConfirm = '';
+        state.chgError = '';
+        state.chgSuccess = 'Contraseña actualizada correctamente';
+        render();
+      });
+    }
+
+    function render() {
+      if (state.screen === 'login') renderLogin();
+      else if (state.screen === 'registro') renderRegistro();
+      else if (state.screen === 'dashboard') renderDashboard();
+      else if (state.screen === 'historial') renderHistorial();
+      else if (state.screen === 'cambiar') renderCambiarPassword();
+    }
+
+    syncBtBar();
+    render();
+  </script>
+</body>
+</html>
