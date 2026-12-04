@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,8 +51,14 @@ fun DashboardScreen(
 
     // Estados para ventanas emergentes
     var mostrarAlertaBluetooth by remember { mutableStateOf(false) }
+    var mostrarAlertaTeclado by remember { mutableStateOf(false) }
     var dispositivosEmparejados by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var mostrarSelector by remember { mutableStateOf(false) }
+
+    // Estados para configurar el PIN físico de 4 dígitos del teclado 4x4
+    var mostrarDialogoPin by remember { mutableStateOf(false) }
+    var nuevoPin by remember { mutableStateOf("") }
+    var errorPin by remember { mutableStateOf<String?>(null) }
 
     // Guarda el evento en Firebase (Firestore) cada vez que la caja se abre o se cierra
     fun registrarCambioEstado(abierta: Boolean) {
@@ -66,12 +74,28 @@ fun DashboardScreen(
             onConectado = {
                 onEstadoConexionChange(true, "Caja fuerte conectada")
                 Toast.makeText(context, "Caja fuerte conectada", Toast.LENGTH_SHORT).show()
+                // Pregunta al Arduino si el teclado físico se bloqueó mientras estaba desconectado
+                btController.enviarComando("STATUS\n", onExito = {}, onError = {})
             },
             onMensajeRecibido = { linea ->
-                if (linea.contains("ABIERTA", true) || linea.contains("OPEN", true)) {
-                    registrarCambioEstado(true)
-                } else if (linea.contains("CERRADA", true) || linea.contains("CLOSE", true)) {
-                    registrarCambioEstado(false)
+                when {
+                    linea.contains("ABIERTA", true) || linea.contains("OPEN", true) -> {
+                        registrarCambioEstado(true)
+                    }
+                    linea.contains("CERRADA", true) || linea.contains("CLOSE", true) -> {
+                        registrarCambioEstado(false)
+                    }
+                    linea.contains("PIN_OK", true) -> {
+                        Toast.makeText(context, "PIN del teclado guardado en la caja", Toast.LENGTH_SHORT).show()
+                    }
+                    linea.contains("ALERTA_TECLADO", true) -> {
+                        // Registra el incidente en Firebase y abre la alerta en pantalla
+                        FirebaseHelper.registrarEvento("TECLADO BLOQUEADO")
+                        mostrarAlertaTeclado = true
+                    }
+                    linea.contains("KEYPAD_OK", true) -> {
+                        Toast.makeText(context, "Teclado físico reactivado", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onError = { error ->
@@ -170,21 +194,118 @@ fun DashboardScreen(
         onDesbloquear = {
             btController.enviarComando(
                 comando = "OPEN\n",
-                onExito = { registrarCambioEstado(true) },
+                onExito = {},
                 onError = { Toast.makeText(context, "Error al enviar", Toast.LENGTH_SHORT).show() }
             )
         },
         onBloquear = {
             btController.enviarComando(
                 comando = "CLOSE\n",
-                onExito = { registrarCambioEstado(false) },
+                onExito = {},
                 onError = { Toast.makeText(context, "Error al enviar", Toast.LENGTH_SHORT).show() }
             )
+        },
+        onCambiarPinTeclado = {
+            nuevoPin = ""
+            errorPin = null
+            mostrarDialogoPin = true
         },
         onVerHistorial = onVerHistorial,
         onCambiarPassword = onCambiarPassword,
         onLogout = onLogout
     )
+
+    // Alerta si el teclado físico se bloqueó por 3 intentos fallidos
+    if (mostrarAlertaTeclado) {
+        AlertDialog(
+            onDismissRequest = { mostrarAlertaTeclado = false },
+            title = { Text("Alerta de seguridad") },
+            text = {
+                Text(
+                    "El teclado físico fue bloqueado por 3 intentos fallidos. " +
+                            "El incidente quedó guardado en tu historial. ¿Qué deseas hacer?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    mostrarAlertaTeclado = false
+                    btController.enviarComando(
+                        comando = "UNLOCK_KEYPAD\n",
+                        onExito = {},
+                        onError = {
+                            Toast.makeText(context, "Error al reactivar teclado", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }) {
+                    Text("Reactivar teclado")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarAlertaTeclado = false }) {
+                    Text("Dejar bloqueado")
+                }
+            }
+        )
+    }
+
+    // Ventana para configurar el PIN de emergencia de 4 dígitos del teclado físico
+    if (mostrarDialogoPin) {
+        AlertDialog(
+            onDismissRequest = { mostrarDialogoPin = false },
+            title = { Text("PIN del teclado físico") },
+            text = {
+                Column {
+                    Text(
+                        text = "Ingresa un PIN de 4 números para abrir la caja desde el teclado en caso de emergencia:",
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = nuevoPin,
+                        onValueChange = { texto ->
+                            if (texto.length <= 4 && texto.all { it.isDigit() }) {
+                                nuevoPin = texto
+                                errorPin = null
+                            }
+                        },
+                        placeholder = { Text("Ej: 4829") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errorPin != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(text = errorPin!!, color = Color(0xFFD32F2F), fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (nuevoPin.length != 4) {
+                        errorPin = "El PIN debe tener exactamente 4 números"
+                    } else {
+                        btController.enviarComando(
+                            comando = "SETPIN:$nuevoPin\n",
+                            onExito = {
+                                mostrarDialogoPin = false
+                                Toast.makeText(context, "PIN enviado a la caja fuerte", Toast.LENGTH_SHORT).show()
+                            },
+                            onError = {
+                                errorPin = "Error al enviar el PIN por Bluetooth"
+                            }
+                        )
+                    }
+                }) {
+                    Text("Guardar PIN")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarDialogoPin = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     // Alerta si el Bluetooth del teléfono está apagado
     if (mostrarAlertaBluetooth) {
@@ -247,6 +368,7 @@ fun DashboardContent(
     onConectar: () -> Unit,
     onDesbloquear: () -> Unit,
     onBloquear: () -> Unit,
+    onCambiarPinTeclado: () -> Unit,
     onVerHistorial: () -> Unit,
     onCambiarPassword: () -> Unit,
     onLogout: () -> Unit
@@ -331,7 +453,17 @@ fun DashboardContent(
             Text("Bloquear", fontSize = 16.sp)
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedButton(
+            onClick = onCambiarPinTeclado,
+            enabled = conectado,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Configurar PIN del teclado")
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         OutlinedButton(
             onClick = onVerHistorial,
@@ -374,6 +506,7 @@ fun VistaPreviaDashboard() {
             onConectar = {},
             onDesbloquear = {},
             onBloquear = {},
+            onCambiarPinTeclado = {},
             onVerHistorial = {},
             onCambiarPassword = {},
             onLogout = {}

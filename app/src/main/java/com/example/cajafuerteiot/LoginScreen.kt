@@ -1,5 +1,6 @@
 package com.example.cajafuerteiot
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -15,9 +16,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 
-// PARTE 1: Lógica de login (nickname o correo), límite de 3 intentos y envío automático de recuperación
+// PARTE 1: Lógica de login, envío automático de recuperación tras 3 fallos y aviso Toast
 @Composable
 fun LoginScreen(
     onLoginSuccess: () -> Unit,
@@ -32,41 +32,27 @@ fun LoginScreen(
     var cargando by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Control de intentos fallidos (máximo 3 intentos -> bloqueo de 30 segundos + correo de recuperación)
+    // Contador de intentos fallidos (al llegar a 3, envía el correo y muestra el aviso Toast)
     var intentosFallidos by remember { mutableStateOf(0) }
-    var segundosBloqueo by remember { mutableStateOf(0) }
 
     // Estados para el cuadro manual de "¿Olvidaste tu contraseña?"
     var mostrarRecuperar by remember { mutableStateOf(false) }
     var correoRecuperar by remember { mutableStateOf("") }
     var mensajeRecuperar by remember { mutableStateOf<String?>(null) }
 
-    // Cuenta regresiva automática cuando se bloquea por 3 intentos fallidos
-    LaunchedEffect(segundosBloqueo) {
-        if (segundosBloqueo > 0) {
-            delay(1000L)
-            segundosBloqueo -= 1
-            if (segundosBloqueo == 0) {
-                intentosFallidos = 0
-                errorMsg = null
-            }
-        }
-    }
-
     LoginContent(
         usuarioOCorreo = usuarioOCorreo,
         password = password,
         mostrarPassword = mostrarPassword,
         cargando = cargando,
-        segundosBloqueo = segundosBloqueo,
         errorMsg = errorMsg,
         onUsuarioChange = {
             usuarioOCorreo = it
-            if (segundosBloqueo == 0) errorMsg = null
+            errorMsg = null
         },
         onPasswordChange = {
             password = it
-            if (segundosBloqueo == 0) errorMsg = null
+            errorMsg = null
         },
         onToggleMostrarPassword = { mostrarPassword = !mostrarPassword },
         onIngresarClick = {
@@ -90,15 +76,22 @@ fun LoginScreen(
                         cargando = false
                         intentosFallidos += 1
                         if (intentosFallidos >= 3) {
-                            segundosBloqueo = 30
-                            // Envía automáticamente el correo de recuperación al dueño al 3er fallo
+                            intentosFallidos = 0
+                            // Envía automáticamente el correo de recuperación sin bloquear el botón
                             FirebaseHelper.recuperarPassword(
                                 usuarioOCorreo = entradaLimpia,
                                 onExito = {
-                                    errorMsg = "Demasiados intentos. Bloqueado 30s y enviamos un enlace de recuperación a tu correo"
+                                    errorMsg = "3 intentos fallidos. Revisa tu correo o carpeta de Spam"
+                                    // Ventanita emergente chiquita (Toast) en el teléfono
+                                    Toast.makeText(
+                                        context,
+                                        "Enlace enviado a tu correo (revisa Spam si no lo ves)",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 },
                                 onError = {
-                                    errorMsg = "Demasiados intentos. Espera 30 segundos para volver a intentar"
+                                    // Solo ocurre si el usuario/correo no existe o no hay internet
+                                    errorMsg = "3 intentos fallidos. Verifica tu usuario o conexión"
                                 }
                             )
                         } else {
@@ -117,7 +110,7 @@ fun LoginScreen(
         onIrARegistro = onIrARegistro
     )
 
-    // Ventana emergente para recuperar la contraseña por correo
+    // Ventana emergente para recuperar la contraseña por correo manualmente
     if (mostrarRecuperar) {
         AlertDialog(
             onDismissRequest = { mostrarRecuperar = false },
@@ -153,7 +146,7 @@ fun LoginScreen(
                 TextButton(onClick = {
                     FirebaseHelper.recuperarPassword(
                         usuarioOCorreo = correoRecuperar,
-                        onExito = { msg -> mensajeRecuperar = msg },
+                        onExito = { msg -> mensajeRecuperar = "$msg (revisa Spam si no aparece)" },
                         onError = { msg -> mensajeRecuperar = msg }
                     )
                 }) {
@@ -176,7 +169,6 @@ fun LoginContent(
     password: String,
     mostrarPassword: Boolean,
     cargando: Boolean,
-    segundosBloqueo: Int,
     errorMsg: String?,
     onUsuarioChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -185,8 +177,6 @@ fun LoginContent(
     onOlvidePassword: () -> Unit,
     onIrARegistro: () -> Unit
 ) {
-    val bloqueado = segundosBloqueo > 0
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -236,17 +226,13 @@ fun LoginContent(
 
         Button(
             onClick = onIngresarClick,
-            enabled = !cargando && !bloqueado,
+            enabled = !cargando,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
         ) {
             Text(
-                text = when {
-                    bloqueado -> "Bloqueado (${segundosBloqueo}s)"
-                    cargando -> "Ingresando..."
-                    else -> "Ingresar"
-                },
+                text = if (cargando) "Ingresando..." else "Ingresar",
                 fontSize = 16.sp
             )
         }
@@ -278,7 +264,6 @@ fun VistaPreviaLogin() {
             password = "",
             mostrarPassword = false,
             cargando = false,
-            segundosBloqueo = 0,
             errorMsg = null,
             onUsuarioChange = {},
             onPasswordChange = {},

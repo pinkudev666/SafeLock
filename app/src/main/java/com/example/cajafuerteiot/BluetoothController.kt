@@ -18,11 +18,9 @@ class BluetoothController(context: Context) {
     // UUID estándar para comunicación serial SPP (Serial Port Profile) que usa el HC-05
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
-    // Obtiene el adaptador físico de Bluetooth del celular
     private val bluetoothAdapter: BluetoothAdapter? =
         context.getSystemService(BluetoothManager::class.java)?.adapter
 
-    // Handler para devolver resultados desde el hilo secundario hacia la pantalla (hilo principal)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var socket: BluetoothSocket? = null
 
@@ -32,16 +30,13 @@ class BluetoothController(context: Context) {
     @Volatile
     private var cerrandoIntencional = false
 
-    // Verifica si el teléfono tiene Bluetooth y si está encendido
     fun estaActivo(): Boolean = bluetoothAdapter != null && bluetoothAdapter.isEnabled
 
-    // Devuelve la lista de dispositivos que ya fueron emparejados en los Ajustes de Android
     @SuppressLint("MissingPermission")
     fun obtenerEmparejados(): List<BluetoothDevice> {
         return bluetoothAdapter?.bondedDevices?.toList() ?: emptyList()
     }
 
-    // Abre la conexión RFCOMM con el módulo y se queda escuchando lo que responda el Arduino
     @SuppressLint("MissingPermission")
     fun conectar(
         device: BluetoothDevice,
@@ -52,42 +47,72 @@ class BluetoothController(context: Context) {
         cerrandoIntencional = false
 
         Thread {
-            var nuevoSocket: BluetoothSocket? = null
-            try {
-                nuevoSocket = device.createRfcommSocketToServiceRecord(sppUuid)
-                bluetoothAdapter?.cancelDiscovery()
-                nuevoSocket.connect()
+            var intentosReconexion = 0
+            val maxReintentos = 5
 
-                socket = nuevoSocket
-                conectado = true
-
-                mainHandler.post { onConectado(device.name ?: "HC-05") }
-
-                val reader = BufferedReader(InputStreamReader(nuevoSocket.inputStream))
-                while (conectado && !cerrandoIntencional) {
-                    val linea = reader.readLine()?.trim() ?: break
-                    mainHandler.post { onMensajeRecibido(linea) }
-                }
-            } catch (_: IOException) {
-                val estabaConectado = conectado
-                conectado = false
+            while (!cerrandoIntencional) {
+                var nuevoSocket: BluetoothSocket? = null
                 try {
-                    nuevoSocket?.close()
-                } catch (_: IOException) { }
+                    // InsecureRfcomm evita que Motorola/Android corte la conexión con el HC-05
+                    nuevoSocket = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
+                    bluetoothAdapter?.cancelDiscovery()
+                    nuevoSocket.connect()
 
-                if (!cerrandoIntencional) {
-                    val mensajeUsuario = if (estabaConectado) {
-                        "Se perdió la conexión con la caja fuerte"
-                    } else {
-                        "No se pudo conectar. Verifica que la caja fuerte esté encendida y cerca"
+                    socket = nuevoSocket
+                    conectado = true
+                    intentosReconexion = 0
+
+                    mainHandler.post { onConectado(device.name ?: "HC-05") }
+
+                    val reader = BufferedReader(InputStreamReader(nuevoSocket.inputStream))
+                    while (conectado && !cerrandoIntencional) {
+                        val linea = reader.readLine()?.trim()
+                            ?: throw IOException("Conexión cerrada por el módulo")
+                        mainHandler.post { onMensajeRecibido(linea) }
                     }
-                    mainHandler.post { onError(mensajeUsuario) }
+                } catch (_: IOException) {
+                    val estabaConectado = conectado
+                    conectado = false
+                    try {
+                        nuevoSocket?.close()
+                    } catch (_: IOException) { }
+                    socket = null
+
+                    // Si el usuario cerró sesión o apagó el Bluetooth, detiene todo
+                    if (cerrandoIntencional || !estaActivo()) {
+                        break
+                    }
+
+                    // Si la conexión ya estaba activa y se cayó, reintenta cada 2s hasta 5 veces
+                    if (estabaConectado || intentosReconexion > 0) {
+                        intentosReconexion++
+                        if (intentosReconexion == 1) {
+                            mainHandler.post {
+                                onError("Se perdió la conexión. Intentando reconectar...")
+                            }
+                        }
+                        if (intentosReconexion > maxReintentos) {
+                            mainHandler.post {
+                                onError("No se pudo reconectar con la caja fuerte")
+                            }
+                            break
+                        }
+                        try {
+                            Thread.sleep(2000)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    } else {
+                        mainHandler.post {
+                            onError("No se pudo conectar. Verifica que la caja fuerte esté encendida y cerca")
+                        }
+                        break
+                    }
                 }
             }
         }.start()
     }
 
-    // Envía un comando de texto (ej. "OPEN\n" o "CLOSE\n") hacia el módulo HC-05
     fun enviarComando(
         comando: String,
         onExito: () -> Unit,
@@ -99,6 +124,7 @@ class BluetoothController(context: Context) {
         Thread {
             try {
                 activeSocket.outputStream.write(comando.toByteArray())
+                activeSocket.outputStream.flush()
                 mainHandler.post { onExito() }
             } catch (_: IOException) {
                 if (!cerrandoIntencional) {
@@ -108,7 +134,6 @@ class BluetoothController(context: Context) {
         }.start()
     }
 
-    // Cierra el socket de forma segura para no dejar el Bluetooth bloqueado
     fun desconectar() {
         cerrandoIntencional = true
         conectado = false
