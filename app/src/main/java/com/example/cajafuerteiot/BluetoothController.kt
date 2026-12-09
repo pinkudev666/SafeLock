@@ -86,16 +86,14 @@ class BluetoothController(context: Context) {
                     // Si la conexión ya estaba activa y se cayó, reintenta cada 2s hasta 5 veces
                     if (estabaConectado || intentosReconexion > 0) {
                         intentosReconexion++
-                        if (intentosReconexion == 1) {
-                            mainHandler.post {
-                                onError("Se perdió la conexión. Intentando reconectar...")
-                            }
-                        }
                         if (intentosReconexion > maxReintentos) {
                             mainHandler.post {
                                 onError("No se pudo reconectar con la caja fuerte")
                             }
                             break
+                        }
+                        mainHandler.post {
+                            onError("Conexión perdida. Reintentando ($intentosReconexion/$maxReintentos)...")
                         }
                         try {
                             Thread.sleep(2000)

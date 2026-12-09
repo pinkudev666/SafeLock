@@ -90,7 +90,7 @@ void guardarPinEnMemoria(String nuevoPin) {
   Serial.println("Nuevo PIN guardado en EEPROM.");
 }
 
-// --- RECIBE COMANDOS DESDE TU APP SAFELOCK ---
+// --- RECIBE COMANDOS DESDE APP SAFELOCK ---
 void revisarBluetooth() {
   if (btSerial.available()) {
     String comando = btSerial.readStringUntil('\n');

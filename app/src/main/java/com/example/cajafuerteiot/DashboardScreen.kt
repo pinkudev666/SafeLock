@@ -49,6 +49,10 @@ fun DashboardScreen(
 
     var btEncendido by remember { mutableStateOf(btController.estaActivo()) }
 
+    // Guarda el último dispositivo conectado para poder reconectar tras Modo Avión
+    var ultimoDispositivo by remember { mutableStateOf<BluetoothDevice?>(null) }
+    var reconexionPendiente by remember { mutableStateOf(false) }
+
     // Estados para ventanas emergentes
     var mostrarAlertaBluetooth by remember { mutableStateOf(false) }
     var mostrarAlertaTeclado by remember { mutableStateOf(false) }
@@ -68,6 +72,8 @@ fun DashboardScreen(
 
     // Conecta el teléfono con la caja y escucha sus respuestas
     fun iniciarConexion(device: BluetoothDevice) {
+        ultimoDispositivo = device
+        reconexionPendiente = false
         onEstadoConexionChange(false, "Conectando a la caja fuerte...")
         btController.conectar(
             device = device,
@@ -99,8 +105,12 @@ fun DashboardScreen(
                 }
             },
             onError = { error ->
-                onEstadoConexionChange(false, "No se pudo conectar")
-                Toast.makeText(context, "Error: $error", Toast.LENGTH_SHORT).show()
+                // Muestra el mensaje real (incluyendo los reintentos 1/5, 2/5, etc.)
+                onEstadoConexionChange(false, error)
+                if (error.startsWith("No se pudo")) {
+                    ultimoDispositivo = null
+                    Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -157,7 +167,7 @@ fun DashboardScreen(
         buscarYConectar()
     }
 
-    // Escucha en tiempo real si el usuario prende o apaga el Bluetooth desde el celular
+    // Escucha en tiempo real si el usuario prende o apaga el Bluetooth (o Modo Avión)
     DisposableEffect(Unit) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -166,11 +176,20 @@ fun DashboardScreen(
                     when (state) {
                         BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                             btEncendido = false
-                            onEstadoConexionChange(false, "Caja desconectada")
+                            if (ultimoDispositivo != null) {
+                                reconexionPendiente = true
+                                onEstadoConexionChange(false, "Bluetooth apagado. Esperando reconexión...")
+                            } else {
+                                onEstadoConexionChange(false, "Caja desconectada")
+                            }
                             btController.desconectar()
                         }
                         BluetoothAdapter.STATE_ON -> {
                             btEncendido = true
+                            if (reconexionPendiente && ultimoDispositivo != null) {
+                                reconexionPendiente = false
+                                iniciarConexion(ultimoDispositivo!!)
+                            }
                         }
                     }
                 }
@@ -212,7 +231,11 @@ fun DashboardScreen(
         },
         onVerHistorial = onVerHistorial,
         onCambiarPassword = onCambiarPassword,
-        onLogout = onLogout
+        onLogout = {
+            reconexionPendiente = false
+            ultimoDispositivo = null
+            onLogout()
+        }
     )
 
     // Alerta si el teclado físico se bloqueó por 3 intentos fallidos
@@ -392,7 +415,20 @@ fun DashboardContent(
             fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(4.dp))
-        Text(estadoTexto, fontSize = 14.sp, color = Color.Gray)
+        Text(
+            text = estadoTexto,
+            fontSize = 14.sp,
+            fontWeight = if (estadoTexto.contains("Reintentando") || estadoTexto.contains("Esperando")) {
+                FontWeight.Bold
+            } else {
+                FontWeight.Normal
+            },
+            color = when {
+                conectado -> Color(0xFF2E7D32)
+                estadoTexto.contains("Reintentando") || estadoTexto.contains("Esperando") -> Color(0xFFE65100)
+                else -> Color.Gray
+            }
+        )
         Spacer(modifier = Modifier.height(12.dp))
 
         Button(
