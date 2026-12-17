@@ -14,10 +14,10 @@ const int PIN_BT_TX       = 11;  // Conectar al RX del módulo HC-05
 const byte FILAS = 4;
 const byte COLUMNAS = 4;
 char teclas[FILAS][COLUMNAS] = {
-  {'1', '2', '3', 'A'},
-  {'4', '5', '6', 'B'},
-  {'7', '8', '9', 'C'},
-  {'*', '0', '#', 'D'}
+        {'1', '2', '3', 'A'},
+        {'4', '5', '6', 'B'},
+        {'7', '8', '9', 'C'},
+        {'*', '0', '#', 'D'}
 };
 byte pinesFilas[FILAS] = {4, 5, 6, 7};
 byte pinesColumnas[COLUMNAS] = {A0, A1, A2, A3};
@@ -28,7 +28,7 @@ Keypad teclado = Keypad(makeKeymap(teclas), pinesFilas, pinesColumnas, FILAS, CO
 Servo servoPestillo;
 SoftwareSerial btSerial(PIN_BT_RX, PIN_BT_TX);
 
-String pinTeclado = "";      
+String pinTeclado = "";
 String claveIngresada = "";
 
 bool cajaDesbloqueada = false;   // false = CERRADA, true = ABIERTA
@@ -38,13 +38,52 @@ unsigned long inicioAlarma = 0;
 unsigned long ultimoPitido = 0;
 bool estadoBuzzer = false;
 
-// Duración de la alarma: 10000 ms = 10 segundos (puedes cambiarlo si quieres)
+// Duración de la alarma: 10000 ms = 10 segundos
 const unsigned long DURACION_ALARMA_MS = 10000;
 
 // Control de intentos fallidos en el teclado físico
 int intentosFallidosTeclado = 0;
 bool tecladoBloqueado = false;
 bool alertaTecladoPendiente = false;
+
+// --- PROTOCOLO DE INTEGRIDAD (CHECKSUM XOR) ---
+String calcularChecksum(String payload) {
+  byte xorVal = 0;
+  for (unsigned int i = 0; i < payload.length(); i++) {
+    xorVal ^= (byte)payload[i];
+  }
+  char hex[3];
+  sprintf(hex, "%02X", xorVal);
+  return String(hex);
+}
+
+void enviarTrama(String payload) {
+  payload.trim();
+  payload.toUpperCase();
+  String cs = calcularChecksum(payload);
+  btSerial.println(payload + "*" + cs);
+}
+
+bool validarTrama(String raw, String &payloadOut) {
+  raw.trim();
+  int idx = raw.indexOf('*');
+  if (idx <= 0 || idx >= (int)raw.length() - 1) return false;
+
+  String payload = raw.substring(0, idx);
+  String csRecibido = raw.substring(idx + 1);
+  payload.trim();
+  csRecibido.trim();
+  payload.toUpperCase();
+  csRecibido.toUpperCase();
+
+  if (csRecibido.length() != 2) return false;
+
+  if (csRecibido == calcularChecksum(payload)) {
+    payloadOut = payload;
+    return true;
+  }
+  return false;
+}
 
 void setup() {
   Serial.begin(9600);
@@ -59,7 +98,7 @@ void setup() {
   servoPestillo.attach(PIN_SERVO);
   bloquearCaja(false);
 
-  Serial.println("SafeLock Arduino listo.");
+  Serial.println("SafeLock Arduino listo (con Checksum XOR).");
 }
 
 void loop() {
@@ -90,34 +129,40 @@ void guardarPinEnMemoria(String nuevoPin) {
   Serial.println("Nuevo PIN guardado en EEPROM.");
 }
 
-// --- RECIBE COMANDOS DESDE APP SAFELOCK ---
+// --- RECIBE Y VALIDA COMANDOS DESDE APP SAFELOCK ---
 void revisarBluetooth() {
   if (btSerial.available()) {
-    String comando = btSerial.readStringUntil('\n');
-    comando.trim();
+    String tramaCruda = btSerial.readStringUntil('\n');
+    String comando = "";
 
-    if (comando.equalsIgnoreCase("OPEN")) {
+    if (!validarTrama(tramaCruda, comando)) {
+      Serial.print("TRAMA INVALIDA DESCARTADA: ");
+      Serial.println(tramaCruda);
+      return;
+    }
+
+    if (comando == "OPEN") {
       desbloquearCaja();
-    } else if (comando.equalsIgnoreCase("CLOSE")) {
+    } else if (comando == "CLOSE") {
       bloquearCaja(true);
-    } else if (comando.equalsIgnoreCase("STATUS")) {
+    } else if (comando == "STATUS") {
       if (alertaTecladoPendiente) {
-        btSerial.println("ALERTA_TECLADO");
+        enviarTrama("ALERTA_TECLADO");
         alertaTecladoPendiente = false;
       }
-    } else if (comando.equalsIgnoreCase("UNLOCK_KEYPAD")) {
+    } else if (comando == "UNLOCK_KEYPAD") {
       // Reactiva el teclado físico y apaga la alarma sin abrir la caja
       tecladoBloqueado = false;
       intentosFallidosTeclado = 0;
       alertaTecladoPendiente = false;
       alarmaActiva = false;
       noTone(PIN_BUZZER);
-      btSerial.println("KEYPAD_OK");
+      enviarTrama("KEYPAD_OK");
       Serial.println("Teclado físico reactivado desde la app.");
     } else if (comando.startsWith("SETPIN:") && comando.length() == 11) {
       String nuevoPin = comando.substring(7);
       guardarPinEnMemoria(nuevoPin);
-      btSerial.println("PIN_OK");
+      enviarTrama("PIN_OK");
     }
   }
 }
@@ -137,7 +182,7 @@ void revisarTeclado() {
     }
   } else if (tecla == '#') {
     if (tecladoBloqueado) return;
-    if (pinTeclado.length() == 4 && claveIngresada == pinTeclado){
+    if (pinTeclado.length() == 4 && claveIngresada == pinTeclado) {
       desbloquearCaja();
     } else {
       intentosFallidosTeclado++;
@@ -148,7 +193,7 @@ void revisarTeclado() {
         tecladoBloqueado = true;
         alertaTecladoPendiente = true;
         activarAlarma(); // Suena el buzzer al 3er fallo
-        btSerial.println("ALERTA_TECLADO");
+        enviarTrama("ALERTA_TECLADO");
         Serial.println("TECLADO BLOQUEADO por 3 intentos fallidos!");
       }
     }
@@ -214,7 +259,7 @@ void desbloquearCaja() {
   alertaTecladoPendiente = false;
   noTone(PIN_BUZZER);
   servoPestillo.write(90);
-  btSerial.println("ABIERTA");
+  enviarTrama("ABIERTA");
   Serial.println("Caja ABIERTA");
 }
 
@@ -223,7 +268,7 @@ void bloquearCaja(bool avisarApp) {
   puertaForzadaYaAvisada = false;
   servoPestillo.write(0);
   if (avisarApp) {
-    btSerial.println("CERRADA");
+    enviarTrama("CERRADA");
   }
   Serial.println("Caja CERRADA");
 }

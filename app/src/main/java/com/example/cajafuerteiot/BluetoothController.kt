@@ -53,8 +53,8 @@ class BluetoothController(context: Context) {
             while (!cerrandoIntencional) {
                 var nuevoSocket: BluetoothSocket? = null
                 try {
-                    // InsecureRfcomm evita que Motorola/Android corte la conexión con el HC-05
-                    nuevoSocket = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
+                    // Socket RFCOMM seguro (cifrado/autenticado a nivel de enlace Bluetooth)
+                    nuevoSocket = device.createRfcommSocketToServiceRecord(sppUuid)
                     bluetoothAdapter?.cancelDiscovery()
                     nuevoSocket.connect()
 
@@ -66,12 +66,22 @@ class BluetoothController(context: Context) {
 
                     val reader = BufferedReader(InputStreamReader(nuevoSocket.inputStream))
                     while (conectado && !cerrandoIntencional) {
-                        val linea = reader.readLine()?.trim()
+                        val lineaCruda = reader.readLine()?.trim()
                             ?: throw IOException("Conexión cerrada por el módulo")
-                        mainHandler.post { onMensajeRecibido(linea) }
+
+                        // Verificación de integridad (checksum XOR) y lista blanca
+                        val payloadValidado = SecurityUtils.validarTrama(lineaCruda)
+                        if (payloadValidado != null) {
+                            mainHandler.post { onMensajeRecibido(payloadValidado) }
+                        } else {
+                            mainHandler.post {
+                                onError("Trama inválida o corrupta descartada")
+                            }
+                        }
                     }
                 } catch (_: IOException) {
                     val estabaConectado = conectado
+                    // Estado fail-safe: invalida conexión y cierra recursos
                     conectado = false
                     try {
                         nuevoSocket?.close()
@@ -102,7 +112,7 @@ class BluetoothController(context: Context) {
                         }
                     } else {
                         mainHandler.post {
-                            onError("No se pudo conectar. Verifica que la caja fuerte esté encendida y cerca")
+                            onError("No se pudo conectar de forma segura. Verifica emparejamiento y encendido")
                         }
                         break
                     }
@@ -117,14 +127,27 @@ class BluetoothController(context: Context) {
         onError: () -> Unit
     ) {
         val activeSocket = socket
-        if (!conectado || activeSocket == null) return
+        if (!conectado || activeSocket == null) {
+            mainHandler.post { onError() }
+            return
+        }
+
+        // Empaqueta el comando con checksum XOR antes de enviarlo (ej: "OPEN*05\n")
+        val trama = SecurityUtils.empaquetarTrama(comando)
 
         Thread {
             try {
-                activeSocket.outputStream.write(comando.toByteArray())
+                activeSocket.outputStream.write(trama.toByteArray(Charsets.UTF_8))
                 activeSocket.outputStream.flush()
                 mainHandler.post { onExito() }
             } catch (_: IOException) {
+                // Fail-safe inmediato si falla el envío
+                conectado = false
+                try {
+                    activeSocket.close()
+                } catch (_: IOException) { }
+                socket = null
+
                 if (!cerrandoIntencional) {
                     mainHandler.post { onError() }
                 }

@@ -70,46 +70,51 @@ fun DashboardScreen(
         FirebaseHelper.registrarEvento(if (abierta) "ABIERTA" else "CERRADA")
     }
 
-    // Conecta el teléfono con la caja y escucha sus respuestas
+    // Conecta el teléfono con la caja y escucha sus respuestas validadas por checksum
     fun iniciarConexion(device: BluetoothDevice) {
         ultimoDispositivo = device
         reconexionPendiente = false
-        onEstadoConexionChange(false, "Conectando a la caja fuerte...")
+        onEstadoConexionChange(false, "Conectando de forma segura a la caja fuerte...")
         btController.conectar(
             device = device,
             onConectado = {
-                onEstadoConexionChange(true, "Caja fuerte conectada")
+                onEstadoConexionChange(true, "Caja fuerte conectada (enlace seguro)")
                 Toast.makeText(context, "Caja fuerte conectada", Toast.LENGTH_SHORT).show()
                 // Pregunta al Arduino si el teclado físico se bloqueó mientras estaba desconectado
-                btController.enviarComando("STATUS\n", onExito = {}, onError = {})
+                btController.enviarComando("STATUS", onExito = {}, onError = {})
             },
-            onMensajeRecibido = { linea ->
-                when {
-                    linea.contains("ABIERTA", true) || linea.contains("OPEN", true) -> {
+            onMensajeRecibido = { payload ->
+                when (payload) {
+                    "ABIERTA", "OK_OPEN" -> {
                         registrarCambioEstado(true)
                     }
-                    linea.contains("CERRADA", true) || linea.contains("CLOSE", true) -> {
+                    "CERRADA", "OK_CLOSE" -> {
                         registrarCambioEstado(false)
                     }
-                    linea.contains("PIN_OK", true) -> {
+                    "PIN_OK" -> {
                         Toast.makeText(context, "PIN del teclado guardado en la caja", Toast.LENGTH_SHORT).show()
                     }
-                    linea.contains("ALERTA_TECLADO", true) -> {
+                    "ALERTA_TECLADO" -> {
                         // Registra el incidente en Firebase y abre la alerta en pantalla
                         FirebaseHelper.registrarEvento("TECLADO BLOQUEADO")
                         mostrarAlertaTeclado = true
                     }
-                    linea.contains("KEYPAD_OK", true) -> {
+                    "KEYPAD_OK" -> {
                         Toast.makeText(context, "Teclado físico reactivado", Toast.LENGTH_SHORT).show()
                     }
                 }
             },
             onError = { error ->
-                // Muestra el mensaje real (incluyendo los reintentos 1/5, 2/5, etc.)
-                onEstadoConexionChange(false, error)
-                if (error.startsWith("No se pudo")) {
-                    ultimoDispositivo = null
+                if (error.startsWith("Trama inválida")) {
+                    // Fail-safe de integridad: no cambia el estado real ni tumba el enlace
                     Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                } else {
+                    // Fail-safe de conexión: bloquea controles en la interfaz
+                    onEstadoConexionChange(false, error)
+                    if (error.startsWith("No se pudo")) {
+                        ultimoDispositivo = null
+                        Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
@@ -212,16 +217,22 @@ fun DashboardScreen(
         onConectar = { verificarPermisosYConectar() },
         onDesbloquear = {
             btController.enviarComando(
-                comando = "OPEN\n",
+                comando = "OPEN",
                 onExito = {},
-                onError = { Toast.makeText(context, "Error al enviar", Toast.LENGTH_SHORT).show() }
+                onError = {
+                    onEstadoConexionChange(false, "Error al enviar. Controles bloqueados (fail-safe)")
+                    Toast.makeText(context, "Error al enviar comando", Toast.LENGTH_SHORT).show()
+                }
             )
         },
         onBloquear = {
             btController.enviarComando(
-                comando = "CLOSE\n",
+                comando = "CLOSE",
                 onExito = {},
-                onError = { Toast.makeText(context, "Error al enviar", Toast.LENGTH_SHORT).show() }
+                onError = {
+                    onEstadoConexionChange(false, "Error al enviar. Controles bloqueados (fail-safe)")
+                    Toast.makeText(context, "Error al enviar comando", Toast.LENGTH_SHORT).show()
+                }
             )
         },
         onCambiarPinTeclado = {
@@ -250,16 +261,20 @@ fun DashboardScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    mostrarAlertaTeclado = false
-                    btController.enviarComando(
-                        comando = "UNLOCK_KEYPAD\n",
-                        onExito = {},
-                        onError = {
-                            Toast.makeText(context, "Error al reactivar teclado", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                }) {
+                TextButton(
+                    enabled = conectado,
+                    onClick = {
+                        mostrarAlertaTeclado = false
+                        btController.enviarComando(
+                            comando = "UNLOCK_KEYPAD",
+                            onExito = {},
+                            onError = {
+                                onEstadoConexionChange(false, "Error al enviar. Controles bloqueados (fail-safe)")
+                                Toast.makeText(context, "Error al reactivar teclado", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                ) {
                     Text("Reactivar teclado")
                 }
             },
@@ -303,22 +318,26 @@ fun DashboardScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (nuevoPin.length != 4) {
-                        errorPin = "El PIN debe tener exactamente 4 números"
-                    } else {
-                        btController.enviarComando(
-                            comando = "SETPIN:$nuevoPin\n",
-                            onExito = {
-                                mostrarDialogoPin = false
-                                Toast.makeText(context, "PIN enviado a la caja fuerte", Toast.LENGTH_SHORT).show()
-                            },
-                            onError = {
-                                errorPin = "Error al enviar el PIN por Bluetooth"
-                            }
-                        )
+                TextButton(
+                    enabled = conectado,
+                    onClick = {
+                        if (nuevoPin.length != 4) {
+                            errorPin = "El PIN debe tener exactamente 4 números"
+                        } else {
+                            btController.enviarComando(
+                                comando = "SETPIN:$nuevoPin",
+                                onExito = {
+                                    mostrarDialogoPin = false
+                                    Toast.makeText(context, "PIN enviado a la caja fuerte", Toast.LENGTH_SHORT).show()
+                                },
+                                onError = {
+                                    onEstadoConexionChange(false, "Error al enviar. Controles bloqueados (fail-safe)")
+                                    errorPin = "Error al enviar el PIN por Bluetooth"
+                                }
+                            )
+                        }
                     }
-                }) {
+                ) {
                     Text("Guardar PIN")
                 }
             },
@@ -418,7 +437,7 @@ fun DashboardContent(
         Text(
             text = estadoTexto,
             fontSize = 14.sp,
-            fontWeight = if (estadoTexto.contains("Reintentando") || estadoTexto.contains("Esperando")) {
+            fontWeight = if (estadoTexto.contains("Reintentando") || estadoTexto.contains("Esperando") || estadoTexto.contains("fail-safe")) {
                 FontWeight.Bold
             } else {
                 FontWeight.Normal
@@ -426,6 +445,7 @@ fun DashboardContent(
             color = when {
                 conectado -> Color(0xFF2E7D32)
                 estadoTexto.contains("Reintentando") || estadoTexto.contains("Esperando") -> Color(0xFFE65100)
+                estadoTexto.contains("fail-safe") -> Color(0xFFC62828)
                 else -> Color.Gray
             }
         )
@@ -445,7 +465,11 @@ fun DashboardContent(
 
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (cajaAbierta) Color(0xFF2E7D32) else Color(0xFFC62828)
+                containerColor = when {
+                    !conectado -> Color(0xFF757575) // Fail-safe: estado no confirmado
+                    cajaAbierta -> Color(0xFF2E7D32)
+                    else -> Color(0xFFC62828)
+                }
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -456,9 +480,13 @@ fun DashboardContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (cajaAbierta) "ABIERTA" else "CERRADA",
+                    text = when {
+                        !conectado -> "NO CONFIRMADO"
+                        cajaAbierta -> "ABIERTA"
+                        else -> "CERRADA"
+                    },
                     color = Color.White,
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
